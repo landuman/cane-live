@@ -322,14 +322,18 @@ function metrics(){
 // 不加新硬件：两块 MPU6050 的合加速度 + 杆身倾角就够判「失重→砸地→躺平不动」三步。
 // 三步都凑齐才算跌倒，坐一下、拐杖靠墙放倒都不会误报。
 const FALL_CFG = {
-  freeG: 0.55, freeFrames: 4,        // 失重：连续 4 帧（≈80 ms）合加速度 < 0.55 g
-  impactG: 2.2, impactWinMs: 800,    // 失重后 0.8 s 内砸出 2.2 g 以上
-  stillMs: 1200, stillSd: 0.20,      // 砸地后 1.2 s 基本不动（最后 0.6 s 标准差 < 0.2 g）
-  lyingTilt: 45,                     // 而且杆子躺平了：相对"竖直"转了 45° 以上
-  bannerHoldMs: 60000                // 没人解除，一分钟后自动收起
+  freeG: 0.72, freeFrames: 3,        // 失重：连续 3 帧（≈60 ms）合加速度 < 0.72 g
+  impactG: 1.8, impactWinMs: 1200,   // 失重后 1.2 s 内砸出 1.8 g 以上
+  stillMs: 800, stillSd: 0.32,       // 砸地后 0.8 s 基本不动（最后 0.6 s 标准差 < 0.32 g）
+  lyingTilt: 30,                     // 而且杆子歪了：相对"竖直"转了 30° 以上
+  bannerHoldMs: 60000,               // 没人解除，一分钟后自动收起
+  // 第二个入口：不管失重不失重，短时间里狠狠晃几下也算（手机/拐杖都适用，方便演示）
+  shakeG: 1.6, shakeCount: 3,        // 900 ms 内出现 3 次 1.6 g 以上的尖峰
+  shakeWinMs: 900, shakeCoolMs: 2500 // 报一次之后 2.5 s 内不重复报
 };
 let fallStage = 0, freeAt = 0, impactAt = 0, impactPeak = 0, freeCnt = 0;
 let magHist = [], fallCount = 0, lastFallAt = 0, fallActive = false;
+let shakePeaks = [];                // 最近几次「狠狠一下」的时间戳，用来数晃了几回
 let lyingSince = 0, lyingWarned = false;
 let audioCtx = null;
 
@@ -361,16 +365,22 @@ function fallSound(){
 }
 
 function triggerFall(now, info){
+  const isShake = !!(info && info.shake);
   fallActive = true; lastFallAt = now; fallCount++;
   recordFall(info);
-  document.getElementById("fallBanner").classList.add("show");
+  const banner = document.getElementById("fallBanner");
+  const title = banner.querySelector("span");
+  if (title) title.textContent = isShake ? "⚠ 检测到剧烈晃动" : "⚠ 检测到跌倒";
+  banner.classList.add("show");
   document.getElementById("fallTime").textContent = hhmmss(new Date()) + " · 已经响了铃";
   fallSound();
   if (navigator.vibrate) navigator.vibrate([400,150,400,150,900]);
-  addLine("摔倒了！您先别急着爬起来，感觉一下哪儿疼；能动就慢慢侧过身，扶着东西再起来。", true, "fall");
+  addLine(isShake
+    ? "晃得挺厉害，您先站稳了，扶好拐杖再走。"
+    : "摔倒了！您先别急着爬起来，感觉一下哪儿疼；能动就慢慢侧过身，扶着东西再起来。", true, "fall");
   const m = metrics() || { state: "跌倒" };
-  m.state = "跌倒"; m.fall = true;
-  askAI(m, true);            // 上面那句已经说了，AI 只负责补一句更贴人的话，没 key 就别重复
+  m.state = isShake ? "剧烈晃动" : "跌倒"; m.fall = true;
+  if (!isShake) askAI(m, true);      // 上面那句已经说了，AI 只负责补一句更贴人的话，没 key 就别重复
 }
 
 function clearFall(){
@@ -387,6 +397,17 @@ function fallCheck(tip, now){
   magHist.push({ t: now, v: mag });
   while (magHist.length && now - magHist[0].t > 2000) magHist.shift();
   const tilt = tiltOf(tip);
+
+  // 先看「狠狠地晃」这一路：够猛够多次就直接报，不看失重也不等躺平
+  shakePeaks = shakePeaks.filter(t => now - t <= FALL_CFG.shakeWinMs);
+  if (mag > FALL_CFG.shakeG) shakePeaks.push(now);
+  if (shakePeaks.length >= FALL_CFG.shakeCount){
+    if (!fallActive || now - lastFallAt > FALL_CFG.shakeCoolMs){
+      shakePeaks = [];
+      triggerFall(now, { mag, tilt, shake: true });
+      return;
+    }
+  }
 
   if (fallStage === 0){
     freeCnt = mag < FALL_CFG.freeG ? freeCnt + 1 : 0;
