@@ -322,18 +322,20 @@ function metrics(){
 // 不加新硬件：两块 MPU6050 的合加速度 + 杆身倾角就够判「失重→砸地→躺平不动」三步。
 // 三步都凑齐才算跌倒，坐一下、拐杖靠墙放倒都不会误报。
 const FALL_CFG = {
-  freeG: 0.72, freeFrames: 3,        // 失重：连续 3 帧（≈60 ms）合加速度 < 0.72 g
-  impactG: 1.8, impactWinMs: 1200,   // 失重后 1.2 s 内砸出 1.8 g 以上
-  stillMs: 800, stillSd: 0.32,       // 砸地后 0.8 s 基本不动（最后 0.6 s 标准差 < 0.32 g）
-  lyingTilt: 30,                     // 而且杆子歪了：相对"竖直"转了 30° 以上
+  freeG: 0.60, freeFrames: 3,        // 失重：连续 3 帧（≈60 ms）合加速度 < 0.60 g
+  impactG: 2.0, impactWinMs: 1000,   // 失重后 1 s 内砸出 2.0 g 以上
+  stillMs: 1000, stillSd: 0.24,      // 砸地后 1 s 基本不动（最后 0.6 s 标准差 < 0.24 g）
+  lyingTilt: 38,                     // 而且杆子歪了：相对"竖直"转了 38° 以上
   bannerHoldMs: 60000,               // 没人解除，一分钟后自动收起
-  // 第二个入口：不管失重不失重，短时间里狠狠晃几下也算（手机/拐杖都适用，方便演示）
-  shakeG: 1.6, shakeCount: 3,        // 900 ms 内出现 3 次 1.6 g 以上的尖峰
-  shakeWinMs: 900, shakeCoolMs: 2500 // 报一次之后 2.5 s 内不重复报
+  // 第二个入口：不管失重不失重，短时间里狠狠甩几下也算（手机/拐杖都适用，方便演示）
+  // 11-29 08:20 他说太灵敏、得使劲甩才报：尖峰门槛抬到 2.4 g，窗口收到 700 ms（晃得要快）
+  shakeG: 2.4, shakeCount: 3,        // 700 ms 内出现 3 次 2.4 g 以上的尖峰
+  shakeWinMs: 700, shakeCoolMs: 3000 // 报一次之后 3 s 内不重复报
 };
 let fallStage = 0, freeAt = 0, impactAt = 0, impactPeak = 0, freeCnt = 0;
 let magHist = [], fallCount = 0, lastFallAt = 0, fallActive = false;
 let shakePeaks = [];                // 最近几次「狠狠一下」的时间戳，用来数晃了几回
+let shakeArmed = true;              // 掉回低位才允许数下一下，免得一下撞击被数成三下
 let lyingSince = 0, lyingWarned = false;
 let audioCtx = null;
 
@@ -400,7 +402,9 @@ function fallCheck(tip, now){
 
   // 先看「狠狠地晃」这一路：够猛够多次就直接报，不看失重也不等躺平
   shakePeaks = shakePeaks.filter(t => now - t <= FALL_CFG.shakeWinMs);
-  if (mag > FALL_CFG.shakeG) shakePeaks.push(now);
+  // 一次撞击会连着好几帧都超阈值，所以「掉回低位」之后才算下一次；一下猛撞只算 1，不算 3
+  if (mag < FALL_CFG.shakeG * 0.65) shakeArmed = true;
+  else if (shakeArmed && mag > FALL_CFG.shakeG){ shakePeaks.push(now); shakeArmed = false; }
   if (shakePeaks.length >= FALL_CFG.shakeCount){
     if (!fallActive || now - lastFallAt > FALL_CFG.shakeCoolMs){
       shakePeaks = [];
